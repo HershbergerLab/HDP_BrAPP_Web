@@ -12,9 +12,21 @@
  *                     (the NIRS matrix has no column headers; they come from an instance)
  *   metabolomics:     no BrAPI endpoints in sgn yet -> file upload only
  *
+ * Matrix responses are parsed by the spec parser (row[j] <-> columnHeaders[j]).
+ * With `compat: true` (Breedbase compatibility mode) the response is first
+ * rewritten into that shape by breedbaseCompat.js.
+ *
  * To add a new data type, add an entry here; the rest of the app is generic.
  */
 import { parseHdpMatrix } from '../data/brapiParse.js';
+import { normalizeBreedbaseMatrix } from '../data/breedbaseCompat.js';
+
+/** Parse a matrix `result`, rewriting it from Breedbase's format first when `compat` is on. */
+function toDataset(result, { compat, fallbackHeaders, featureIdKey, ...parseOpts }) {
+  let warnings = [];
+  if (compat) ({ result, warnings } = normalizeBreedbaseMatrix(result, { fallbackHeaders, featureIdKey }));
+  return parseHdpMatrix(result, { ...parseOpts, featureIdKey, warnings });
+}
 
 function protocolLabel(p) {
   const title = p.protocolTitle || p.protocolName || `Protocol ${p.protocolDbId}`;
@@ -50,20 +62,23 @@ export const MODALITIES = {
     listProtocols: (client, opts) => client.paginate('/brapi/v2/transcriptomics/protocols', {}, opts),
     listInstances: async (client, protocolDbId, opts) =>
       stripHeaders(await client.paginate('/brapi/v2/transcriptomics/instances', { protocolDbId }, opts)),
-    async fetchMatrix(client, { protocol, instance, studyDbId }, { signal, onProgress } = {}) {
+    async fetchMatrix(client, { protocol, instance, studyDbId }, { signal, onProgress, compat = false } = {}) {
       const params = instance ? { instanceDbId: instance.instanceDbId } : { protocolDbId: protocol.protocolDbId };
       if (studyDbId) params.studyDbId = studyDbId;
       const json = await client.request('/brapi/v2/transcriptomics/matrix', params, { signal, onProgress });
-      return parseHdpMatrix(json.result, {
+      return toDataset(json.result, {
+        compat,
+        fallbackHeaders: instance?.columnHeaders,
+        featureIdKey: 'geneId',
         modality: 'transcriptomics',
         name: `${protocol.protocolTitle || 'Transcriptomics'}${instance ? ` · instance ${instance.instanceDbId}` : ''}`,
-        columnHeaders: instance?.columnHeaders,
         source: {
           kind: 'brapi',
           server: client.serverRoot,
           protocolDbId: protocol.protocolDbId,
           instanceDbId: instance?.instanceDbId ?? null,
           studyDbId: studyDbId || null,
+          compat,
         },
       });
     },
@@ -80,8 +95,8 @@ export const MODALITIES = {
     featureNoun: 'wavelength',
     featureNounPlural: 'wavelengths',
     brapi: true,
-    // The NIRS matrix endpoint returns every sample in the protocol; the
-    // instance is used only to obtain the wavelength headers.
+    // The NIRS matrix endpoint is per protocol; in Breedbase compatibility
+    // mode an instance is used only to obtain the wavelength headers.
     instancesFilterMatrix: false,
     numericFeatures: true,
     protocolLabel: (p) => `${protocolLabel(p)}${p.deviceType ? ` · ${p.deviceType}` : ''}`,
@@ -97,12 +112,7 @@ export const MODALITIES = {
     listProtocols: (client, opts) => client.paginate('/brapi/v2/nirs/protocols', {}, opts),
     listInstances: async (client, protocolDbId, opts) =>
       stripHeaders(await client.paginate('/brapi/v2/nirs/instances', { protocolDbId }, opts)),
-    async fetchMatrix(client, { protocol, instance, studyDbId, instances }, { signal, onProgress } = {}) {
-      let headers = instance?.columnHeaders;
-      if (!headers) {
-        const list = instances?.length ? instances : await this.listInstances(client, protocol.protocolDbId, { signal });
-        headers = list.find((i) => Array.isArray(i.columnHeaders) && i.columnHeaders.length)?.columnHeaders;
-      }
+    async fetchMatrix(client, { protocol, instance, studyDbId, instances }, { signal, onProgress, compat = false } = {}) {
       const params = {};
       if (studyDbId) params.studyDbId = studyDbId;
       const json = await client.request(
@@ -110,16 +120,28 @@ export const MODALITIES = {
         params,
         { signal, onProgress },
       );
-      return parseHdpMatrix(json.result, {
+      // Breedbase's NIRS matrix has no columnHeaders; in compat mode take them from an instance.
+      let fallbackHeaders = null;
+      const hasHeaders = Array.isArray(json.result?.columnHeaders) && json.result.columnHeaders.length;
+      if (compat && !hasHeaders) {
+        fallbackHeaders = instance?.columnHeaders;
+        if (!fallbackHeaders) {
+          const list = instances?.length ? instances : await this.listInstances(client, protocol.protocolDbId, { signal });
+          fallbackHeaders = list.find((i) => Array.isArray(i.columnHeaders) && i.columnHeaders.length)?.columnHeaders;
+        }
+      }
+      return toDataset(json.result, {
+        compat,
+        fallbackHeaders,
         modality: 'nirs',
         name: `${protocol.protocolTitle || 'NIRS'}${studyDbId ? ` · study ${studyDbId}` : ''}`,
-        columnHeaders: headers,
         sortNumericFeatures: true,
         source: {
           kind: 'brapi',
           server: client.serverRoot,
           protocolDbId: protocol.protocolDbId,
           studyDbId: studyDbId || null,
+          compat,
         },
       });
     },
