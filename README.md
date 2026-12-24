@@ -50,11 +50,27 @@ Endpoints implemented by Breedbase (`sgn/lib/SGN/Controller/AJAX/BrAPI.pm`, `lib
 | NIRS | `GET /brapi/v2/nirs/protocols`<br>`GET /brapi/v2/nirs/instances?protocolDbId=`<br>`GET /brapi/v2/nirs/{protocolDbId}/matrix` (optional `studyDbId=`) |
 | Metabolomics | none yet: file upload only |
 
-Breedbase details the client handles:
+### Matrix format
 
-- **Column order.** Matrix rows are built with Perl `sort keys`, i.e. features in *string* order (`"1000" < "950"`). The client sorts headers the same way to align values, then reorders wavelengths numerically.
-- **NIRS headers.** NIRS matrices carry no column headers; the wavelengths come from `/nirs/instances`. The NIRS matrix endpoint ignores instance and returns every sample in the protocol; use the study filter to narrow it. Large protocols can take minutes to download (progress and cancel are shown).
-- **Auth errors.** These often come back as **HTTP 200** with `metadata.status[].messageType == "ERROR"` and `result: null`. The client checks the status array on every response.
+Matrices are parsed from the BrAPI JSON (`src/data/brapiParse.js`), following the transcriptomics matrix response:
+
+```
+result.columnHeaders = [{ geneId, chromosome, functionalAnnotation, positionLeft, positionRight }, ...]   (or plain strings, e.g. wavelengths)
+result.data          = [{ observationUnitDbId, observationUnitName, germplasmName, tissueType, ..., row: [...] }, ...]
+```
+
+`row[j]` is the value of `columnHeaders[j]`, in the order the server sends. Every other scalar field on a data entry becomes sample metadata. A response with no `columnHeaders`, or rows whose length does not match them, is reported as an error; it is never realigned.
+
+### Breedbase compatibility mode
+
+Current Breedbase releases do not follow that contract yet. For those servers, tick **Breedbase compatibility mode** on the Load data page (remembered per server). `src/data/breedbaseCompat.js` then rewrites the response into the spec shape before parsing:
+
+- **Column order.** Rows are built with Perl `sort keys`, i.e. features in *string* order (`"1000" < "950"`), so headers are put in the same order.
+- **NIRS headers.** The NIRS matrix carries no column headers; they are taken from `/nirs/instances`.
+- **Interleaved fields.** `device_id` / `comments` (older data: `protocol_id`) stored with each sample's values appear inside the row; they are moved to sample metadata.
+- **Field names.** NIRS `tissue_type` becomes `tissueType`.
+
+Turn the mode off for a server once it follows the spec. Independently of the mode, the client handles **auth errors returned as HTTP 200** (`metadata.status[].messageType == "ERROR"`, `result: null`) by checking the status array on every response, and NIRS wavelengths are shown in numeric order.
 
 To add a data type (e.g. once metabolomics BrAPI endpoints exist), add an entry to `src/brapi/modalities.js`. Nothing else is type-specific.
 

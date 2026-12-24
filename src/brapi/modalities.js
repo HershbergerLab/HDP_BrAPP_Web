@@ -2,19 +2,23 @@
  * Registry of high-dimensional phenotype (HDP) data types and how to pull
  * each one from a Breedbase-style BrAPI server.
  *
- * Endpoints (sgn lib/SGN/Controller/AJAX/BrAPI.pm):
+ * Endpoints:
  *   transcriptomics:  /brapi/v2/transcriptomics/protocols
  *                     /brapi/v2/transcriptomics/instances?protocolDbId=
  *                     /brapi/v2/transcriptomics/matrix?instanceDbId=|protocolDbId=[&studyDbId=]
  *   nirs:             /brapi/v2/nirs/protocols
  *                     /brapi/v2/nirs/instances?protocolDbId=
- *                     /brapi/v2/nirs/{protocolDbId}/matrix[?studyDbId=]
- *                     (the NIRS matrix has no column headers; they come from an instance)
- *   metabolomics:     no BrAPI endpoints in sgn yet -> file upload only
+ *                     /brapi/v2/nirs/matrix?instanceDbId=|protocolDbId=[&studyDbId=]
+ *   metabolomics:     no BrAPI endpoints yet -> file upload only
  *
+ * Matrices are paginated by sample; every page is fetched and the rows joined.
  * Matrix responses are parsed by the spec parser (row[j] <-> columnHeaders[j]).
- * With `compat: true` (Breedbase compatibility mode) the response is first
- * rewritten into that shape by breedbaseCompat.js.
+ *
+ * With `compat: true` (Breedbase compatibility mode, for Breedbase versions
+ * from before its HDP endpoints followed this format) the response is first
+ * rewritten into that shape by breedbaseCompat.js, and NIRS uses the older
+ * /brapi/v2/nirs/{protocolDbId}/matrix route, whose rows cannot be filtered
+ * by instance and whose column headers come from an instance.
  *
  * To add a new data type, add an entry here; the rest of the app is generic.
  */
@@ -48,7 +52,8 @@ export const MODALITIES = {
     featureNoun: 'gene',
     featureNounPlural: 'genes',
     brapi: true,
-    instancesFilterMatrix: true,
+    // Whether choosing an instance restricts the matrix to that upload.
+    instancesFilterMatrix: () => true,
     protocolLabel,
     instanceLabel: (i) =>
       [
@@ -65,7 +70,7 @@ export const MODALITIES = {
     async fetchMatrix(client, { protocol, instance, studyDbId }, { signal, onProgress, compat = false } = {}) {
       const params = instance ? { instanceDbId: instance.instanceDbId } : { protocolDbId: protocol.protocolDbId };
       if (studyDbId) params.studyDbId = studyDbId;
-      const json = await client.request('/brapi/v2/transcriptomics/matrix', params, { signal, onProgress });
+      const json = await client.requestAllPages('/brapi/v2/transcriptomics/matrix', params, { signal, onProgress });
       return toDataset(json.result, {
         compat,
         fallbackHeaders: instance?.columnHeaders,
@@ -95,9 +100,9 @@ export const MODALITIES = {
     featureNoun: 'wavelength',
     featureNounPlural: 'wavelengths',
     brapi: true,
-    // The NIRS matrix endpoint is per protocol; in Breedbase compatibility
-    // mode an instance is used only to obtain the wavelength headers.
-    instancesFilterMatrix: false,
+    // The older Breedbase route (compatibility mode) returns every sample in
+    // the protocol; there an instance only supplies the wavelength headers.
+    instancesFilterMatrix: (compat) => !compat,
     numericFeatures: true,
     protocolLabel: (p) => `${protocolLabel(p)}${p.deviceType ? ` · ${p.deviceType}` : ''}`,
     instanceLabel: (i) =>
@@ -113,13 +118,18 @@ export const MODALITIES = {
     listInstances: async (client, protocolDbId, opts) =>
       stripHeaders(await client.paginate('/brapi/v2/nirs/instances', { protocolDbId }, opts)),
     async fetchMatrix(client, { protocol, instance, studyDbId, instances }, { signal, onProgress, compat = false } = {}) {
-      const params = {};
-      if (studyDbId) params.studyDbId = studyDbId;
-      const json = await client.request(
-        `/brapi/v2/nirs/${encodeURIComponent(protocol.protocolDbId)}/matrix`,
-        params,
-        { signal, onProgress },
-      );
+      let json;
+      if (compat) {
+        const params = studyDbId ? { studyDbId } : {};
+        json = await client.requestAllPages(`/brapi/v2/nirs/${encodeURIComponent(protocol.protocolDbId)}/matrix`, params, {
+          signal,
+          onProgress,
+        });
+      } else {
+        const params = instance ? { instanceDbId: instance.instanceDbId } : { protocolDbId: protocol.protocolDbId };
+        if (studyDbId) params.studyDbId = studyDbId;
+        json = await client.requestAllPages('/brapi/v2/nirs/matrix', params, { signal, onProgress });
+      }
       // Breedbase's NIRS matrix has no columnHeaders; in compat mode take them from an instance.
       let fallbackHeaders = null;
       const hasHeaders = Array.isArray(json.result?.columnHeaders) && json.result.columnHeaders.length;
@@ -134,12 +144,13 @@ export const MODALITIES = {
         compat,
         fallbackHeaders,
         modality: 'nirs',
-        name: `${protocol.protocolTitle || 'NIRS'}${studyDbId ? ` · study ${studyDbId}` : ''}`,
+        name: `${protocol.protocolTitle || 'NIRS'}${instance && !compat ? ` · instance ${instance.instanceDbId}` : ''}${studyDbId ? ` · study ${studyDbId}` : ''}`,
         sortNumericFeatures: true,
         source: {
           kind: 'brapi',
           server: client.serverRoot,
           protocolDbId: protocol.protocolDbId,
+          instanceDbId: instance && !compat ? instance.instanceDbId : null,
           studyDbId: studyDbId || null,
           compat,
         },

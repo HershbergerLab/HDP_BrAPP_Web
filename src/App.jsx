@@ -3,6 +3,7 @@ import { useApp } from './state/AppState.jsx';
 import { consumeOAuthCallback, rememberServer } from './brapi/auth.js';
 import ConnectPanel from './components/ConnectPanel.jsx';
 import { Busy } from './components/common/Controls.jsx';
+import { isTestServer } from './brapi/testServer.js';
 
 const DataPanel = lazy(() => import('./components/DataPanel.jsx'));
 const QCPanel = lazy(() => import('./components/QCPanel.jsx'));
@@ -90,7 +91,7 @@ export default function App() {
 
   let host = '';
   try {
-    host = session ? new URL(session.serverRoot).host : '';
+    host = session ? (isTestServer(session.serverRoot) ? 'Test data' : new URL(session.serverRoot).host) : '';
   } catch {
     host = session?.serverRoot || '';
   }

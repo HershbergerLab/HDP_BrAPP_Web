@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../state/AppState.jsx';
 import { MODALITY_LIST, modalityInfo } from '../brapi/modalities.js';
 import { getBreedbaseCompat, setBreedbaseCompat } from '../brapi/serverPrefs.js';
+import { isTestServer } from '../brapi/testServer.js';
 import { datasetFromDelimited } from '../data/csv.js';
 import { sampleMetadataFields } from '../data/dataset.js';
 import { Alert, Busy, Check, Progress, Segmented, Select, Stat } from './common/Controls.jsx';
@@ -152,7 +153,7 @@ function BrapiLoader({ modality }) {
   const instanceOptions = [
     {
       value: '',
-      label: info.instancesFilterMatrix || !compat ? 'All samples in protocol' : 'Use first instance for wavelength headers',
+      label: info.instancesFilterMatrix(compat) ? 'All samples in protocol' : 'Use first instance for wavelength headers',
     },
     ...(instances || []).map((i) => ({ value: String(i.instanceDbId), label: info.instanceLabel(i) })),
   ];
@@ -162,9 +163,7 @@ function BrapiLoader({ modality }) {
       <div className="card-head">
         <div>
           <h3>{info.label} from BrAPI</h3>
-          <p>
-            <code>{client.serverRoot}</code>
-          </p>
+          <p>{isTestServer(client.serverRoot) ? 'Built-in test data server' : <code>{client.serverRoot}</code>}</p>
         </div>
       </div>
 
@@ -187,8 +186,8 @@ function BrapiLoader({ modality }) {
             disabled={!instances}
             options={instanceOptions}
             hint={
-              !info.instancesFilterMatrix
-                ? 'The NIRS matrix endpoint returns every sample in the protocol; filter with a study ID.'
+              !info.instancesFilterMatrix(compat)
+                ? 'In compatibility mode the NIRS matrix has every sample in the protocol; filter with a study ID.'
                 : instances
                   ? `${instances.length} instance(s)`
                   : undefined
@@ -213,6 +212,7 @@ function BrapiLoader({ modality }) {
         </div>
       )}
 
+      {!isTestServer(client.serverRoot) && (
       <Check
         label="Breedbase compatibility mode"
         checked={compat}
@@ -220,8 +220,9 @@ function BrapiLoader({ modality }) {
           setCompat(on);
           setBreedbaseCompat(client.serverRoot, on);
         }}
-        hint="For Breedbase servers that do not follow the BrAPI matrix format yet (values in Perl sort order, NIRS headers only on instances, extra fields inside rows). Leave off for servers that follow the spec. Remembered for this server."
+        hint="For older Breedbase versions whose HDP endpoints do not follow the BrAPI matrix format (values in Perl sort order, NIRS headers only on instances, extra fields inside rows). Leave off for servers that follow the spec, including updated Breedbase. Remembered for this server."
       />
+      )}
 
       {status.kind === 'error' && (
         <Alert kind="error">

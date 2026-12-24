@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useApp } from '../state/AppState.jsx';
 import { BrapiClient, normalizeServerRoot } from '../brapi/client.js';
 import { appRedirectUri, passwordLogin, recentServers, rememberServer, startOAuth } from '../brapi/auth.js';
+import { TEST_SERVER_ROOT, isTestServer } from '../brapi/testServer.js';
 import { Alert, Busy, Segmented } from './common/Controls.jsx';
 
 const KNOWN_SERVERS = [
@@ -30,7 +31,7 @@ function hostOf(url) {
 export default function ConnectPanel({ oauthError, clearOauthError }) {
   const { state, setSession, dispatch } = useApp();
   const session = state.session;
-  const [server, setServer] = useState(session?.serverRoot || recentServers()[0] || '');
+  const [server, setServer] = useState((session && !isTestServer(session.serverRoot) && session.serverRoot) || recentServers()[0] || '');
   const [method, setMethod] = useState('oauth');
   const [token, setToken] = useState('');
   const [username, setUsername] = useState('');
@@ -38,6 +39,7 @@ export default function ConnectPanel({ oauthError, clearOauthError }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [info, setInfo] = useState(null);
+  const [testError, setTestError] = useState(null);
 
   const root = normalizeServerRoot(server);
   const suggestions = [...new Set([...recentServers(), ...KNOWN_SERVERS])];
@@ -49,6 +51,24 @@ export default function ConnectPanel({ oauthError, clearOauthError }) {
     rememberServer(newSession.serverRoot);
     setInfo(si ? null : 'Connected, but the server did not answer /brapi/v2/serverinfo. Data requests may still work.');
     dispatch({ type: 'view', view: 'data' });
+  }
+
+  // Connect to the built-in test BrAPI server (src/brapi/testServer.js).
+  async function connectTestData() {
+    setTestError(null);
+    setInfo(null);
+    clearOauthError?.();
+    setBusy(true);
+    try {
+      // request() (unlike serverInfo()) throws if the test data cannot be loaded
+      const si = (await new BrapiClient(TEST_SERVER_ROOT).request('/brapi/v2/serverinfo')).result;
+      setSession({ serverRoot: TEST_SERVER_ROOT, token: null, method: 'test', serverName: si?.serverName || null });
+      dispatch({ type: 'view', view: 'data' });
+    } catch (err) {
+      setTestError(err.message);
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function onConnect(e) {
@@ -96,6 +116,20 @@ export default function ConnectPanel({ oauthError, clearOauthError }) {
 
       {oauthError && <Alert kind="error" title="Login failed.">{oauthError}</Alert>}
 
+      <div className="card stack">
+        <h3>Try it with test data</h3>
+        <p className="small">
+          433 sweet corn kernel samples × 100 genes (TagSeq, rlog), served by a BrAPI test server built into the app. Data
+          loads through the same BrAPI calls as a real server, with no account or file needed.
+        </p>
+        <div>
+          <button className="btn primary" type="button" disabled={busy} onClick={connectTestData}>
+            Use test data
+          </button>
+        </div>
+        {testError && <Alert kind="error">{testError}</Alert>}
+      </div>
+
       {session && (
         <div className="card">
           <div className="card-head">
@@ -103,7 +137,7 @@ export default function ConnectPanel({ oauthError, clearOauthError }) {
               <h3>Connected</h3>
               <p>
                 {session.serverName ? `${session.serverName} · ` : ''}
-                <code>{session.serverRoot}</code>
+                {isTestServer(session.serverRoot) ? 'Built into the app' : <code>{session.serverRoot}</code>}
               </p>
             </div>
             <div className="row">
@@ -117,7 +151,7 @@ export default function ConnectPanel({ oauthError, clearOauthError }) {
           </div>
           <dl className="kv">
             <dt>Method</dt>
-            <dd>{METHODS.find((m) => m.value === session.method)?.label || session.method}</dd>
+            <dd>{session.method === 'test' ? 'Built-in test data' : METHODS.find((m) => m.value === session.method)?.label || session.method}</dd>
             {session.userDisplayName && (
               <>
                 <dt>User</dt>

@@ -1,8 +1,8 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { parseHdpMatrix } from '../src/data/brapiParse.js';
 import { normalizeBreedbaseMatrix, perlStringCompare } from '../src/data/breedbaseCompat.js';
 import { datasetFromDelimited, parseDelimited, squareMatrixToTSV } from '../src/data/csv.js';
-import { normalizeServerRoot, extractErrorMessage } from '../src/brapi/client.js';
+import { normalizeServerRoot, extractErrorMessage, BrapiClient } from '../src/brapi/client.js';
 import { parseOAuthCallback, buildAuthorizeUrl } from '../src/brapi/auth.js';
 import { sampleMetadataFields } from '../src/data/dataset.js';
 
@@ -164,6 +164,53 @@ describe('BrAPI client helpers', () => {
     };
     expect(extractErrorMessage(json)).toMatch(/must login/);
     expect(extractErrorMessage({ metadata: { status: [{ messageType: 'INFO', message: 'ok' }] } })).toBeNull();
+  });
+});
+
+describe('BrAPI client: paginated matrix', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  /** Stub fetch with a server holding `rows`; `ignorePage` mimics servers that always send page 0. */
+  function stubServer(rows, { ignorePage = false, onePage = false } = {}) {
+    const calls = [];
+    vi.stubGlobal('fetch', async (url) => {
+      const u = new URL(url);
+      calls.push(Object.fromEntries(u.searchParams));
+      const pageSize = Number(u.searchParams.get('pageSize'));
+      const page = ignorePage ? 0 : Number(u.searchParams.get('page'));
+      const data = onePage ? rows : rows.slice(page * pageSize, (page + 1) * pageSize);
+      const totalPages = onePage ? 1 : Math.ceil(rows.length / pageSize);
+      const body = JSON.stringify({
+        metadata: { pagination: { currentPage: page, pageSize, totalCount: onePage ? 1 : rows.length, totalPages }, status: [] },
+        result: { columnHeaders: ['a', 'b'], protocolDbId: '1', data },
+      });
+      return new Response(body, { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+    return calls;
+  }
+  const rows = Array.from({ length: 7 }, (_, i) => ({ observationUnitDbId: String(i), row: [i, i + 1] }));
+
+  it('fetches every page and joins the rows', async () => {
+    const calls = stubServer(rows);
+    const json = await new BrapiClient('https://x.org').requestAllPages('/brapi/v2/nirs/matrix', { protocolDbId: '1' }, { pageSize: 3 });
+    expect(calls.map((c) => c.page)).toEqual(['0', '1', '2']);
+    expect(calls.every((c) => c.protocolDbId === '1' && c.pageSize === '3')).toBe(true);
+    expect(json.result.data.map((r) => r.observationUnitDbId)).toEqual(['0', '1', '2', '3', '4', '5', '6']);
+    expect(json.result.columnHeaders).toEqual(['a', 'b']);
+  });
+
+  it('stops when a server ignores page', async () => {
+    const calls = stubServer(rows, { ignorePage: true });
+    const json = await new BrapiClient('https://x.org').requestAllPages('/m', {}, { pageSize: 3 });
+    expect(calls).toHaveLength(2);
+    expect(json.result.data).toHaveLength(3);
+  });
+
+  it('makes one request when the server reports a single page', async () => {
+    const calls = stubServer(rows, { onePage: true });
+    const json = await new BrapiClient('https://x.org').requestAllPages('/m', {}, { pageSize: 3 });
+    expect(calls).toHaveLength(1);
+    expect(json.result.data).toHaveLength(7);
   });
 });
 
